@@ -1,0 +1,234 @@
+local Player = game.Players.LocalPlayer
+local Camera = workspace.CurrentCamera
+local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+
+local target = nil
+local isFlyingEnabled = false
+local distance = 15
+local flyHeight = -3.5
+local collisionEnabled = false
+local camLock = false
+local rotX, rotY, rotZ = 0, 0, 0
+local currentMass = 0
+
+local lastTarget = nil
+local lastCFrame = nil
+
+-- --- RGB SELECTION SYSTEM ---
+local Selection = Instance.new("SelectionBox")
+Selection.Parent = game:GetService("CoreGui")
+Selection.LineThickness = 0.05
+Selection.SurfaceTransparency = 0.75
+Selection.Adornee = nil
+
+task.spawn(function()
+    while true do
+        for i = 0, 1, 0.005 do
+            local color = Color3.fromHSV(i, 1, 1)
+            Selection.Color3 = color
+            Selection.SurfaceColor3 = color
+            task.wait(0.03)
+        end
+    end
+end)
+
+-- --- ФИЛЬТР ЗАХВАТА ---
+local function getTarget()
+    local viewportCenter = Camera.ViewportSize / 2
+    local ray = Camera:ViewportPointToRay(viewportCenter.X, viewportCenter.Y)
+    local params = RaycastParams.new()
+    params.FilterDescendantsInstances = {Player.Character}
+    
+    local result = workspace:Raycast(ray.Origin, ray.Direction * 1000, params)
+    
+    if result and result.Instance and result.Instance:IsA("BasePart") then
+        if result.Instance.Anchored == false then
+            return result.Instance
+        end
+    end
+    return nil
+end
+
+-- --- ИСПРАВЛЕННЫЙ DRAG PANEL ---
+local function makeDraggable(frame, handle)
+    local dragging, dragStart, startPos
+    handle.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = frame.Position
+        end
+    end)
+    UIS.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            local delta = input.Position - dragStart
+            frame.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+        end
+    end)
+    UIS.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = false
+        end
+    end)
+end
+
+-- --- UI ---
+local ScreenGui = Instance.new("ScreenGui", game:GetService("CoreGui"))
+
+local MainFrame = Instance.new("Frame", ScreenGui)
+MainFrame.Size = UDim2.new(0, 110, 0, 410); MainFrame.Position = UDim2.new(0.7, 0, 0.2, 0); MainFrame.BackgroundColor3 = Color3.fromRGB(10, 10, 10)
+local MainHandle = Instance.new("Frame", MainFrame); MainHandle.Size = UDim2.new(1, 0, 0, 20); MainHandle.BackgroundColor3 = Color3.fromRGB(40, 40, 40)
+makeDraggable(MainFrame, MainHandle)
+
+local RotFrame = Instance.new("Frame", ScreenGui)
+RotFrame.Size = UDim2.new(0, 110, 0, 240); RotFrame.Position = UDim2.new(0.85, 0, 0.2, 0); RotFrame.BackgroundColor3 = Color3.fromRGB(10, 10, 10)
+local RotHandle = Instance.new("Frame", RotFrame); RotHandle.Size = UDim2.new(1, 0, 0, 20); RotHandle.BackgroundColor3 = Color3.fromRGB(30, 50, 30)
+makeDraggable(RotFrame, RotHandle)
+
+local function createBtn(text, pos, color, parent, size)
+    local btn = Instance.new("TextButton", parent); btn.Size = size or UDim2.new(0, 95, 0, 35); btn.Position = pos
+    btn.BackgroundColor3 = color; btn.Text = text; btn.TextColor3 = Color3.new(1, 1, 1); btn.Font = Enum.Font.SourceSansBold; btn.TextSize = 10
+    Instance.new("UICorner", btn); return btn
+end
+
+local GrabBtn = createBtn("ЗАХВАТ", UDim2.new(0,7,0,30), Color3.fromRGB(50, 50, 50), MainFrame)
+local UndoBtn = createBtn("UNDO (НАЗАД)", UDim2.new(0,7,0,70), Color3.fromRGB(60, 40, 80), MainFrame)
+local SyncBtn = createBtn("FORCE SYNC", UDim2.new(0,7,0,110), Color3.fromRGB(0, 70, 70), MainFrame)
+local FlyBtn = createBtn("ПОЛЕТ: ВЫКЛ", UDim2.new(0,7,0,150), Color3.fromRGB(40, 40, 80), MainFrame)
+local CollBtn = createBtn("COLL: OFF", UDim2.new(0,7,0,190), Color3.fromRGB(60, 40, 0), MainFrame)
+local CamBtn = createBtn("CAM: OFF", UDim2.new(0,7,0,230), Color3.fromRGB(70, 70, 0), MainFrame)
+local PlusBtn = createBtn("+", UDim2.new(0,7,0,270), Color3.fromRGB(50, 50, 50), MainFrame, UDim2.new(0,45,0,30))
+local MinusBtn = createBtn("-", UDim2.new(0,55,0,270), Color3.fromRGB(50, 50, 50), MainFrame, UDim2.new(0,45,0,30))
+local ThrowBtn = createBtn("БРОСОК", UDim2.new(0,7,0,310), Color3.fromRGB(100, 30, 30), MainFrame)
+local ResetAllBtn = createBtn("RESET PHYS", UDim2.new(0,7,0,355), Color3.fromRGB(70, 70, 70), MainFrame)
+
+local function roundTo15(v) return math.round(v/15)*15 end
+createBtn("RX +", UDim2.new(0,10,0,30), Color3.fromRGB(30,30,30), RotFrame, UDim2.new(0,40,0,30)).MouseButton1Click:Connect(function() rotX = roundTo15(rotX + 15) end)
+createBtn("RX -", UDim2.new(0,60,0,30), Color3.fromRGB(30,30,30), RotFrame, UDim2.new(0,40,0,30)).MouseButton1Click:Connect(function() rotX = roundTo15(rotX - 15) end)
+createBtn("RY +", UDim2.new(0,10,0,70), Color3.fromRGB(30,30,30), RotFrame, UDim2.new(0,40,0,30)).MouseButton1Click:Connect(function() rotY = roundTo15(rotY + 15) end)
+createBtn("RY -", UDim2.new(0,60,0,70), Color3.fromRGB(30,30,30), RotFrame, UDim2.new(0,40,0,30)).MouseButton1Click:Connect(function() rotY = roundTo15(rotY - 15) end)
+createBtn("RZ +", UDim2.new(0,10,0,110), Color3.fromRGB(30,30,30), RotFrame, UDim2.new(0,40,0,30)).MouseButton1Click:Connect(function() rotZ = roundTo15(rotZ + 15) end)
+createBtn("RZ -", UDim2.new(0,60,0,110), Color3.fromRGB(30,30,30), RotFrame, UDim2.new(0,40,0,30)).MouseButton1Click:Connect(function() rotZ = roundTo15(rotZ - 15) end)
+createBtn("RESET", UDim2.new(0,15,0,150), Color3.fromRGB(80,20,20), RotFrame, UDim2.new(0,80,0,30)).MouseButton1Click:Connect(function() rotX, rotY, rotZ = 0, 0, 0 end)
+
+-- --- MAIN LOOP ---
+RunService.Stepped:Connect(function()
+    local char = Player.Character
+    if not char or not char:FindFirstChild("HumanoidRootPart") then return end
+    
+    if not target then
+        local p = getTarget()
+        if p then
+            local m = p:FindFirstAncestorOfClass("Model")
+            while m and m.Parent and m.Parent:IsA("Model") do m = m.Parent end
+            Selection.Adornee = m or p
+        else
+            Selection.Adornee = nil
+        end
+    else
+        local m = target:FindFirstAncestorOfClass("Model")
+        while m and m.Parent and m.Parent:IsA("Model") do m = m.Parent end
+        Selection.Adornee = m or target
+
+        if target.Anchored then target = nil; return end
+
+        local finalRot = CFrame.Angles(math.rad(rotX), math.rad(rotY), math.rad(rotZ))
+        
+        if isFlyingEnabled then
+            target.CanCollide = true
+            local targetPos = char.HumanoidRootPart.Position + Vector3.new(0, flyHeight, 0)
+            
+            if camLock then
+                -- ФИЧА: Поворот за камерой ТОЛЬКО по горизонтали (Y)
+                local camYaw = Camera.CFrame.Rotation
+                local x, y, z = camYaw:ToEulerAnglesXYZ()
+                target.CFrame = CFrame.new(targetPos) * CFrame.Angles(0, y, 0) * finalRot
+            else
+                -- Обычный полет без привязки к камере
+                target.CFrame = CFrame.new(targetPos) * finalRot
+            end
+            target.Velocity = Vector3.new(0, 0.1, 0)
+        else
+            -- Обычный захват
+            if camLock then finalRot = (Camera.CFrame - Camera.CFrame.Position) * finalRot end
+            target.CanCollide = collisionEnabled
+            local tPos = Camera.CFrame.Position + (Camera.CFrame.LookVector * distance)
+            target.Velocity = (tPos - target.Position) * 30
+            target.CFrame = target.CFrame:Lerp(CFrame.new(target.Position) * finalRot, 0.15)
+        end
+        target.RotVelocity = Vector3.new(0,0,0)
+    end
+end)
+
+GrabBtn.MouseButton1Click:Connect(function()
+    if not target then
+        target = getTarget()
+        if target then 
+            lastTarget = target; lastCFrame = target.CFrame
+            local x, y, z = target.CFrame:ToEulerAnglesXYZ()
+            rotX, rotY, rotZ = math.deg(x), math.deg(y), math.deg(z)
+            currentMass = target.Size.X * target.Size.Y * target.Size.Z
+            GrabBtn.Text = "СТОП"; GrabBtn.BackgroundColor3 = Color3.fromRGB(0, 100, 0) 
+        end
+    else
+        if currentMass > 500 then target.Velocity = Vector3.new(0,0,0) end
+        target = nil
+        GrabBtn.Text = "ЗАХВАТ"; GrabBtn.BackgroundColor3 = Color3.fromRGB(50, 50, 50)
+    end
+end)
+
+SyncBtn.MouseButton1Click:Connect(function()
+    for _, part in pairs(workspace:GetDescendants()) do
+        if part:IsA("BasePart") and not part.Anchored then
+            local dist = (part.Position - Player.Character.HumanoidRootPart.Position).Magnitude
+            if dist < 200 then
+                local oldP = part.Parent
+                part.Parent = nil
+                part.Parent = oldP
+            end
+        end
+    end
+end)
+
+UndoBtn.MouseButton1Click:Connect(function()
+    if lastTarget and lastCFrame then
+        lastTarget.Velocity = Vector3.new(0,0,0)
+        lastTarget.CFrame = lastCFrame
+    end
+end)
+
+ResetAllBtn.MouseButton1Click:Connect(function()
+    for _, part in pairs(workspace:GetDescendants()) do
+        if part:IsA("BasePart") and not part.Anchored then
+            part.Velocity = Vector3.new(0,0,0)
+            part.RotVelocity = Vector3.new(0,0,0)
+        end
+    end
+end)
+
+FlyBtn.MouseButton1Click:Connect(function()
+    isFlyingEnabled = not isFlyingEnabled
+    FlyBtn.Text = isFlyingEnabled and "ПОЛЕТ: ВКЛ" or "ПОЛЕТ: ВЫКЛ"
+end)
+
+CollBtn.MouseButton1Click:Connect(function()
+    collisionEnabled = not collisionEnabled
+    CollBtn.Text = collisionEnabled and "COLL: ON" or "COLL: OFF"
+end)
+
+CamBtn.MouseButton1Click:Connect(function()
+    camLock = not camLock
+    CamBtn.Text = camLock and "CAM: ON" or "CAM: OFF"
+end)
+
+PlusBtn.MouseButton1Click:Connect(function() if isFlyingEnabled then flyHeight = flyHeight + 0.5 else distance = distance + 5 end end)
+MinusBtn.MouseButton1Click:Connect(function() if isFlyingEnabled then flyHeight = flyHeight - 0.5 else distance = distance - 5 end end)
+
+ThrowBtn.MouseButton1Click:Connect(function()
+    if target then
+        local s = target; target = nil
+        s.Velocity = Camera.CFrame.LookVector * 500
+        GrabBtn.Text = "ЗАХВАТ"; GrabBtn.BackgroundColor3 = Color3.fromRGB(50, 50, 50)
+    end
+end)
